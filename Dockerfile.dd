@@ -1,0 +1,36 @@
+ARG BASE_IMAGE
+ARG BUILDER_IMAGE
+
+FROM --platform=$BUILDPLATFORM $BUILDER_IMAGE as builder
+
+ARG STAGINGVERSION
+ARG TARGETPLATFORM
+ENV GOTOOLCHAIN auto
+# Same as the fork Makefile's -buildvcs=false, kept here so the upstream Makefile
+# stays untouched: the .git dir inside the build context otherwise trips go build.
+ENV GOFLAGS=-buildvcs=false
+
+WORKDIR /go/src/sigs.k8s.io/gcp-compute-persistent-disk-csi-driver
+ADD . .
+RUN GOARCH=$(echo $TARGETPLATFORM | cut -f2 -d '/') GCE_PD_CSI_STAGING_VERSION=$STAGINGVERSION make gce-pd-driver
+
+# Start from BASE_IMAGE.
+FROM $BASE_IMAGE
+
+# Install necessary dependencies
+# google_nvme_id script depends on the following packages: nvme-cli, xxd, bash
+USER root
+RUN clean-apt install util-linux e2fsprogs mount ca-certificates udev xfsprogs nvme-cli xxd bash
+
+# Copy NVME support required script and rules into base image.
+COPY deploy/kubernetes/udev/google_nvme_id /lib/udev_containerized/google_nvme_id
+# Copy, do not symlink: /lib/udev is a hostPath mount at runtime, and the host
+# binary may need libraries this image does not ship.
+RUN cp /lib/udev/scsi_id /lib/udev_containerized/scsi_id
+
+USER 501
+
+# Copy the binary
+COPY --from=builder /go/src/sigs.k8s.io/gcp-compute-persistent-disk-csi-driver/bin/gce-pd-csi-driver /gce-pd-csi-driver
+
+ENTRYPOINT ["/gce-pd-csi-driver"]
